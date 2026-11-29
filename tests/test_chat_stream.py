@@ -15,7 +15,9 @@ from orchestrator.adapters.outbound.condenser import FakeCondenser
 from orchestrator.adapters.outbound.fakes import MemoryConversationStore
 from orchestrator.adapters.outbound.router import FakeRouter
 from orchestrator.application.ask import AgentUnavailable
+from tests.test_fast_turn import StubTools
 from tests.test_http_api import CLI, ORCHESTRATOR, bearer
+from tests.test_templates import MARGIN_Q
 
 STREAM = {"Accept": "text/event-stream"}
 WEB = "https://web.example"
@@ -278,3 +280,13 @@ async def test_a_streamed_reply_carries_cors_headers_for_the_web_app(issuer):
     )
     assert response.headers["access-control-allow-origin"] == WEB
     assert events(response.text)[-1][0] == "done"
+
+
+async def test_a_fast_turn_streams_one_step_then_done(issuer):
+    app = app_for(issuer, router=FakeRouter("data-agent"), fast_tools=StubTools())
+    response = await client(app).post(
+        "/chat", json={"question": MARGIN_Q}, headers=bearer(issuer) | STREAM
+    )
+    found = events(response.text)
+    assert [(e, d.get("step")) for e, d in found] == [("step", "fast"), ("done", None)]
+    assert found[-1][1]["agents"] == ["data-agent"] and "21.3%" in found[-1][1]["answer"]

@@ -20,6 +20,7 @@ from orchestrator.application.ask import (
     ask,
     quiet,
 )
+from orchestrator.application.fast_turn import FastTools, fast_answer
 
 HISTORY_TURNS = 10
 EXPIRES_AFTER = timedelta(days=7)
@@ -62,6 +63,7 @@ async def chat(
     condenser: Condenser,
     store: ConversationStore,
     progress: Progress = quiet,
+    fast_tools: FastTools | None = None,
 ) -> tuple[ChatReply, str]:
     history: list[Turn] = []
     if conversation_id is None:
@@ -75,15 +77,19 @@ async def chat(
             raise ConversationsUnavailable(type(error).__name__) from None
         if not history or now - history[0].at > EXPIRES_AFTER:
             raise ConversationNotFound
-    if history:
+    reply = None
+    if history:  # a follow-up never takes the fast lane: condensing stays the model's job
         progress("step", {"step": "condense"})
         with span("orchestrator.condense"):
             question_asked = await condenser.standalone(question, history[-HISTORY_TURNS:])
     else:
         question_asked = question
-    reply = await ask(
-        question_asked, router, agents, composer, user_question=question, progress=progress
-    )
+        if fast_tools is not None:
+            reply = await fast_answer(question, fast_tools, progress)
+    if reply is None:
+        reply = await ask(
+            question_asked, router, agents, composer, user_question=question, progress=progress
+        )
     try:
         await store.add(owner, conversation_id, Turn(question, reply.answer, now))
     except Exception as error:

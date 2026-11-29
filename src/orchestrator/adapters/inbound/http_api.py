@@ -38,6 +38,7 @@ from orchestrator.application.conversations import (
     ConversationsUnavailable,
     chat,
 )
+from orchestrator.application.fast_turn import FastTools
 
 MAX_BODY_BYTES = 16_384
 MAX_QUESTION_CHARS = 2_000
@@ -60,6 +61,7 @@ def create_http_app(
     turn_limit: float = TURN_LIMIT,
     allowed_origins: Sequence[str] = (),
     stream_grace: float = SHUTDOWN_GRACE_SECONDS,
+    fast_tools: FastTools | None = None,
 ) -> Starlette:
     async def chat_turn(request: Request) -> JSONResponse | EventSourceResponse:
         body = await request.body()
@@ -133,6 +135,7 @@ def create_http_app(
                     condenser,
                     store,
                     progress,
+                    fast_tools,
                 )
         except TimeoutError:
             log.warning("turn timed out")

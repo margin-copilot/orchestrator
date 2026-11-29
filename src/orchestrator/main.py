@@ -20,6 +20,7 @@ from orchestrator.adapters.outbound.a2a_agent import A2AAgent, FakeAgent
 from orchestrator.adapters.outbound.composer import FakeComposer, FoundryComposer
 from orchestrator.adapters.outbound.condenser import FakeCondenser, FoundryCondenser
 from orchestrator.adapters.outbound.fakes import MemoryConversationStore
+from orchestrator.adapters.outbound.fast_tools import HttpFastTools
 from orchestrator.adapters.outbound.router import FakeRouter, FoundryRouter
 from orchestrator.adapters.outbound.table_conversations import TableConversationStore
 from orchestrator.application.ask import AGENTS
@@ -46,9 +47,18 @@ def _stream_grace(env: Mapping[str, str]) -> float:
     return grace
 
 
+def _fast_lane(env: Mapping[str, str]) -> bool:
+    """D-047: off unless set on; rollback is FAST_LANE=off."""
+    raw = env.get("FAST_LANE") or "off"
+    if raw not in ("on", "off"):
+        raise ValueError(f"FAST_LANE must be on or off, not {raw!r}")
+    return raw == "on"
+
+
 def _app() -> Starlette:
     env = os.environ
     stream_grace = _stream_grace(env)
+    fast_lane = _fast_lane(env)
     adapters = env["ADAPTERS"]
     if adapters == "azure":
         tenant_id, client_id, identity = env["TENANT_ID"], env["CLIENT_ID"], env["AZURE_CLIENT_ID"]
@@ -89,6 +99,16 @@ def _app() -> Starlette:
         store = TableConversationStore(table)
         validator = entra_validator(tenant_id, client_id, callers)
         origins = [origin.strip() for origin in env["ALLOWED_ORIGINS"].split(",") if origin.strip()]
+        fast_tools = None
+        if fast_lane:
+            fast_tools = HttpFastTools(
+                env["DATA_AGENT_URL"],
+                env["DATA_AGENT_SCOPE"],
+                env["PROPOSALS_API_URL"],
+                env["PROPOSALS_API_SCOPE"],
+                obo.exchange,
+                http,
+            )
         return create_http_app(
             router,
             agents,
@@ -98,8 +118,9 @@ def _app() -> Starlette:
             validator,
             allowed_origins=origins,
             stream_grace=stream_grace,
+            fast_tools=fast_tools,
         )
-    if adapters == "fake":
+    if adapters == "fake":  # never the fast lane: there are no tools to call
         # A fresh in-memory key per process: nobody outside this process can mint a token for it.
         validator = LocalIssuer().validator(
             audience="orchestrator", allowed_callers=frozenset({"cli"})

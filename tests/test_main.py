@@ -72,3 +72,63 @@ def test_adapters_must_be_set_explicitly(monkeypatch):
     monkeypatch.setenv("ADAPTERS", "prod")
     with pytest.raises(ValueError, match="azure or fake"):
         create_app()
+
+
+@pytest.mark.parametrize("value", ["yes", "ON", "1"])
+def test_a_bad_fast_lane_setting_is_refused(monkeypatch, value):
+    monkeypatch.setenv("ADAPTERS", "fake")
+    monkeypatch.setenv("FAST_LANE", value)
+    with pytest.raises(ValueError, match="FAST_LANE"):
+        create_app()
+
+
+FAST = {
+    "FAST_LANE": "on",
+    "PROPOSALS_API_URL": "http://proposals-api/",
+    "PROPOSALS_API_SCOPE": "api://proposals-api-client-id/access_as_user",
+}
+
+
+@pytest.mark.parametrize("missing", ["PROPOSALS_API_URL", "PROPOSALS_API_SCOPE"])
+def test_the_fast_lane_needs_the_proposals_api_settings(azure_env, monkeypatch, missing):
+    for name, value in FAST.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv(missing)
+    with pytest.raises(KeyError):
+        create_app()
+
+
+def recording(monkeypatch):
+    made = []
+    monkeypatch.setattr("orchestrator.main.HttpFastTools", lambda *args: made.append(args))
+    return made
+
+
+def test_azure_mode_composes_with_the_fast_lane(azure_env, monkeypatch):
+    for name, value in FAST.items():
+        monkeypatch.setenv(name, value)
+    made = recording(monkeypatch)
+    assert create_app() is not None
+    ((data_url, data_scope, proposals_url, proposals_scope, exchange, http),) = made
+    assert (data_url, data_scope) == (AZURE["DATA_AGENT_URL"], AZURE["DATA_AGENT_SCOPE"])
+    assert (proposals_url, proposals_scope) == (
+        FAST["PROPOSALS_API_URL"],
+        FAST["PROPOSALS_API_SCOPE"],
+    )
+
+
+@pytest.mark.parametrize("value", [None, "", "off"])
+def test_the_fast_lane_is_off_unless_set_on(azure_env, monkeypatch, value):
+    if value is None:
+        monkeypatch.delenv("FAST_LANE", raising=False)
+    else:
+        monkeypatch.setenv("FAST_LANE", value)
+    made = recording(monkeypatch)
+    assert create_app() is not None and made == []
+
+
+def test_fake_mode_never_wires_the_fast_lane(monkeypatch):
+    monkeypatch.setenv("ADAPTERS", "fake")
+    monkeypatch.setenv("FAST_LANE", "on")
+    made = recording(monkeypatch)
+    assert create_app() is not None and made == []

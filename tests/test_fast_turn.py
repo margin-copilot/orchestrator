@@ -119,9 +119,11 @@ async def test_a_raise_outside_the_callers_regions_is_no_access_from_the_tool():
 )
 async def test_any_tool_failure_falls_back_to_the_llm_path(question, failing):
     tools = StubTools(**{failing: FastToolFailed("data-agent: answered 502")})
-    reply, _, agent = await run(question, tools)
+    store = MemoryConversationStore()
+    reply, cid, agent = await run(question, tools, store=store)
     assert reply.answer == f"answer to {question}" and reply.agents == ("data-agent",)
     assert agent.asked == [question]
+    assert await store.turns("north-mgr", cid) == [Turn(question, reply.answer, NOW)]  # once
 
 
 async def test_a_why_without_both_months_falls_back_to_the_llm_path():

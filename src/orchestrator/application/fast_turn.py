@@ -36,6 +36,8 @@ class FastTools(Protocol):
 
     async def check_rules(self, request: RulesCheck) -> RulesVerdict: ...
 
+    async def warm(self, user_token: str) -> None: ...
+
 
 class FastToolFailed(Exception):
     """Carries only "<service>: <what>": a status or an error type, never a reply's text."""

@@ -41,7 +41,8 @@ CLAUSES = {
 LIMIT_CLAUSES = {"A": "PP-04 §3.1", "B": "PP-04 §3.2", "C": "PP-04 §3.3"}
 FRESH_PRODUCE = ("tomatoes", "potatoes", "onions", "oranges")  # PP-04 §3.4, as proposals-api reads
 REGION_NAMES = {"N": "the North", "C": "the Center", "S": "the South"}
-MAX_SECTION_ROWS = 5
+MAX_SECTION_ROWS = 5  # price changes; more goes to the LLM path
+SHOWN = 3  # cost and promotion rows worded; the policy notes read them all
 FOLLOW_UP = (
     " Also check that it's the only increase for this product and region in 30 days (PP-04 §2.2),"
     " and give it a reason code (PP-04 §2.3)."
@@ -98,23 +99,37 @@ def _funding(funded_pct: int) -> str:
     return "with no supplier funding" if funded_pct == 0 else f"{funded_pct}% supplier-funded"
 
 
-def _section(title: str, items: list[str], empty: str) -> str:
-    return f"{title}: {'; '.join(items)}." if items else empty
+def _section(title: str, items: list[str], empty: str, more: str | None = None) -> str:
+    """With `more`, only the first SHOWN items, then `more` when there were others: a sentence
+    with no count or figure, so every number still comes from the reply."""
+    if not items:
+        return empty
+    text = f"{title}: {'; '.join(items if more is None else items[:SHOWN])}."
+    return f"{text} {more}" if more is not None and len(items) > SHOWN else text
+
+
+def _names(names: list[str]) -> str:
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
 
 
 def change_answer(asked: ChangeAsked, result: MarginChangeResult) -> Worded | None:
     if result.refusal == "no_access":
         return _no_access(asked.region, "sales data")
-    before, after = result.before, result.after
-    costs, promotions, prices = result.cost_changes, result.promotions, result.price_changes
+    before, after, prices = result.before, result.after, result.price_changes
     if (
         before is None  # no_data: a month without sales; the LLM path says what it can
         or after is None
-        or any(len(rows) > MAX_SECTION_ROWS for rows in (costs, promotions, prices))
-        or any(c.previous_cost_mad is None or c.change_pct is None for c in costs)
-        or any(not r.product_name.strip() for r in (*result.products, *costs, *promotions, *prices))
+        or len(prices) > MAX_SECTION_ROWS
+        or any(c.previous_cost_mad is None or c.change_pct is None for c in result.cost_changes)
+        or any(
+            not r.product_name.strip()
+            for r in (*result.products, *result.cost_changes, *result.promotions, *prices)
+        )
     ):
         return None
+    # Largest first; the policy notes below read every row, shown or not.
+    costs = sorted(result.cost_changes, key=lambda c: abs(c.change_pct or 0), reverse=True)
+    promotions = sorted(result.promotions, key=lambda p: (-p.discount_pct, p.supplier_funded_pct))
     m1, m2 = _month(asked.before), _month(asked.after)
     b, a = before.margin_pct, after.margin_pct
     subject = f"{asked.category} margin in {REGION_NAMES[asked.region]}"
@@ -128,10 +143,12 @@ def change_answer(asked: ChangeAsked, result: MarginChangeResult) -> Worded | No
         for p in result.products
         if None not in (p.margin_before_pct, p.margin_after_pct, p.margin_change_pp)
     ]
-    ranked.sort(key=lambda row: abs(row[3]), reverse=True)
-    if ranked:
-        top = [f"{n} {_pct(was)} to {_pct(now)} ({pp:+f} points)" for n, was, now, pp in ranked[:3]]
+    movers = sorted((row for row in ranked if row[3]), key=lambda row: abs(row[3]), reverse=True)
+    if movers:
+        top = [f"{n} {_pct(was)} to {_pct(now)} ({pp:+f} points)" for n, was, now, pp in movers[:3]]
         lines.append(f"Products that moved most: {'; '.join(top)}.")
+    elif ranked:
+        lines.append("No product's margin changed.")
     lines += [
         _section(
             "Supplier cost changes",
@@ -141,6 +158,7 @@ def change_answer(asked: ChangeAsked, result: MarginChangeResult) -> Worded | No
                 for c in costs
             ],
             "No supplier cost changes are recorded in that time.",
+            "Smaller supplier cost changes are also recorded in that time.",
         ),
         _section(
             "Promotions",
@@ -150,6 +168,7 @@ def change_answer(asked: ChangeAsked, result: MarginChangeResult) -> Worded | No
                 for p in promotions
             ],
             "No promotions ran in that time.",
+            "Other promotions also ran in that time.",
         ),
         _section(
             "Price changes",
@@ -163,27 +182,32 @@ def change_answer(asked: ChangeAsked, result: MarginChangeResult) -> Worded | No
     ]
     notes: list[str] = []
     cited: list[str] = []
-    for p in promotions:
-        if p.discount_pct > 20 and p.supplier_funded_pct < 50:
-            notes.append(
-                f"{_capital(CLAUSES['PP-03 §2.3'])} (PP-03 §2.3); {p.product_name}'s "
-                f"{p.discount_pct}% off ran {_funding(p.supplier_funded_pct)}."
-            )
-            cited.append("PP-03 §2.3")
+    breaches = [
+        f"{p.product_name}'s {p.discount_pct}% off ran {_funding(p.supplier_funded_pct)}"
+        for p in promotions
+        if p.discount_pct > 20 and p.supplier_funded_pct < 50
+    ]
+    if breaches:
+        notes.append(f"{_capital(CLAUSES['PP-03 §2.3'])} (PP-03 §2.3); {'; '.join(breaches)}.")
+        cited.append("PP-03 §2.3")
     raised = [c for c in costs if c.unit_cost_mad > c.previous_cost_mad]
     if raised:
         notes.append(f"{_capital(CLAUSES['PP-04 §5'])} (PP-04 §5).")
         cited.append("PP-04 §5")
+    limits: dict[tuple[str, str], dict[str, None]] = {}
     for c in raised:
         if c.product_name.split()[0].casefold() in FRESH_PRODUCE:
             clause, kind = "PP-04 §3.4", "fresh produce"
         else:
             clause, kind = LIMIT_CLAUSES[c.tier], f"Tier {c.tier}"
-        notes.append(f"{c.product_name} is {kind}: {CLAUSES[clause]} ({clause}).")
+        limits.setdefault((clause, kind), {})[c.product_name] = None
+    for (clause, kind), named in limits.items():
+        verb = "is" if len(named) == 1 else "are"
+        notes.append(f"{_names(list(named))} {verb} {kind}: {CLAUSES[clause]} ({clause}).")
         cited.append(clause)
     if notes:
-        lines.append(f"What the policies say: {' '.join(dict.fromkeys(notes))}")
-    return Worded("\n\n".join(lines), citations=tuple(dict.fromkeys(cited)))
+        lines.append(f"What the policies say: {' '.join(notes)}")
+    return Worded("\n\n".join(lines), citations=tuple(cited))
 
 
 def _rule(tier: str, limit: Decimal | None, cap: Decimal | None) -> str | None:

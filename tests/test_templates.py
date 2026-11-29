@@ -103,6 +103,75 @@ TOMATOES = MarginChangeResult(
 )
 
 
+def cost(sku, name, tier, previous, new, pct):
+    return UHT_COST.model_copy(
+        update={
+            "sku": sku,
+            "product_name": name,
+            "tier": tier,
+            "previous_cost_mad": Decimal(previous),
+            "unit_cost_mad": Decimal(new),
+            "change_pct": Decimal(pct),
+        }
+    )
+
+
+# The generated data writes a cost row a month for six dairy products, plus the UHT +6%.
+MONTHLY_COSTS = STORY.model_copy(
+    update={
+        "cost_changes": [
+            cost("DAI-001", "Fresh milk 1 L", "A", "4.10", "4.13", "0.7"),
+            UHT_COST,
+            cost("DAI-003", "Lben 1 L", "B", "3.60", "3.63", "0.8"),
+            cost("DAI-004", "Plain yogurt 4 x 110 g", "B", "6.20", "6.24", "0.6"),
+            cost("DAI-005", "Butter 250 g", "B", "18.40", "18.53", "0.7"),
+            cost("DAI-006", "Cheese spread 8 portions", "C", "11.50", "11.57", "0.6"),
+            cost("DAI-007", "Fresh cream 200 ml", "C", "7.80", "7.81", "0.1"),
+        ]
+    }
+)
+
+
+def promotion(promo_id, name, discount, funded):
+    return YOGURT_PROMO.model_copy(
+        update={
+            "promo_id": promo_id,
+            "product_name": name,
+            "discount_pct": discount,
+            "supplier_funded_pct": funded,
+        }
+    )
+
+
+# The unfunded deep promotion is only the fourth deepest: the notes still name it.
+MANY_PROMOTIONS = STORY.model_copy(
+    update={
+        "promotions": [
+            promotion("P-1", "Lben 1 L", 35, 50),
+            promotion("P-2", "Plain yogurt 4 x 110 g", 25, 0),
+            promotion("P-3", "Butter 250 g", 40, 60),
+            promotion("P-4", "Fresh cream 200 ml", 30, 80),
+            promotion("P-5", "Drinking yogurt 1 L", 10, 0),
+        ]
+    }
+)
+BAKERY_Q = "Why did bakery margin change in the North in October 2026?"
+BAKERY = ChangeAsked("Bakery", "N", date(2026, 9, 1), date(2026, 10, 1))
+UNCHANGED = MarginChangeResult(
+    before=MarginFigures(
+        net_sales_mad=Decimal("900.00"), cogs_mad=Decimal("737.10"), margin_pct=Decimal("18.1")
+    ),
+    after=MarginFigures(
+        net_sales_mad=Decimal("910.00"), cogs_mad=Decimal("745.29"), margin_pct=Decimal("18.1")
+    ),
+    products=[
+        product("BAK-001", "Baguette", Decimal("15.0"), Decimal("15.0"), Decimal("0.0")),
+        product("BAK-002", "Msemen 5 pieces", Decimal("20.2"), Decimal("20.2"), Decimal("0.0")),
+        product("BAK-003", "Sliced bread 500 g", Decimal("19.4"), Decimal("19.4"), Decimal("-0.0")),
+    ],
+)
+
+
 def verdict(**fields):
     return RulesVerdict(
         **{
@@ -238,8 +307,53 @@ def test_a_change_with_a_month_missing_goes_to_the_llm_path():
     assert change_answer(CHANGE, MarginChangeResult(refusal="no_data")) is None
 
 
-@pytest.mark.parametrize("section", ["cost_changes", "promotions", "price_changes"])
-def test_a_section_longer_than_five_rows_goes_to_the_llm_path(section):
+def test_seven_cost_changes_show_the_three_largest_and_say_there_were_more():
+    worded = change_answer(CHANGE, MONTHLY_COSTS)
+    assert worded is not None
+    costs = next(line for line in worded.answer.split("\n\n") if line.startswith("Supplier"))
+    assert costs == (
+        "Supplier cost changes: UHT milk 1 L 5.30 MAD to 5.62 MAD (+6.0%) on 1 Oct 2026; "
+        "Lben 1 L 3.60 MAD to 3.63 MAD (+0.8%) on 1 Oct 2026; "
+        "Fresh milk 1 L 4.10 MAD to 4.13 MAD (+0.7%) on 1 Oct 2026. "
+        "Smaller supplier cost changes are also recorded in that time."
+    )
+
+
+def test_every_cost_increase_counts_in_the_policy_notes():
+    worded = change_answer(CHANGE, MONTHLY_COSTS)
+    assert worded.citations == ("PP-03 §2.3", "PP-04 §5", "PP-04 §3.2", "PP-04 §3.1", "PP-04 §3.3")
+    assert (
+        "UHT milk 1 L, Lben 1 L, Butter 250 g and Plain yogurt 4 x 110 g are Tier B: "
+        in worded.answer
+    )
+    assert "Fresh milk 1 L is Tier A: " in worded.answer
+    assert "Cheese spread 8 portions and Fresh cream 200 ml are Tier C: " in worded.answer
+
+
+def test_the_deepest_promotions_are_shown_and_every_breach_is_cited():
+    worded = change_answer(CHANGE, MANY_PROMOTIONS)
+    promotions = next(line for line in worded.answer.split("\n\n") if line.startswith("Promo"))
+    assert promotions.startswith("Promotions: Butter 250 g 40% off")
+    assert "Lben 1 L 35% off" in promotions and "Fresh cream 200 ml 30% off" in promotions
+    assert "Plain yogurt" not in promotions and "Drinking yogurt" not in promotions
+    assert promotions.endswith("Other promotions also ran in that time.")
+    assert "PP-03 §2.3" in worded.citations
+    assert (
+        "(PP-03 §2.3); Plain yogurt 4 x 110 g's 25% off ran with no supplier funding."
+        in worded.answer
+    )
+
+
+def test_a_why_with_no_change_says_so_without_zero_points():
+    answer = change_answer(BAKERY, UNCHANGED).answer
+    assert answer.startswith(
+        "Bakery margin in the North held at 18.1% in September 2026 and October 2026."
+    )
+    assert "No product's margin changed." in answer
+    assert "0.0" not in answer and "points" not in answer
+
+
+def test_more_than_five_price_changes_go_to_the_llm_path():
     price = PriceChange(
         sku="DAI-002",
         product_name="UHT milk 1 L",
@@ -249,8 +363,7 @@ def test_a_section_longer_than_five_rows_goes_to_the_llm_path(section):
         change_pct=Decimal("3.6"),
         reason_code="COST",
     )
-    row = {"cost_changes": UHT_COST, "promotions": YOGURT_PROMO, "price_changes": price}[section]
-    assert change_answer(CHANGE, STORY.model_copy(update={section: [row] * 6})) is None
+    assert change_answer(CHANGE, STORY.model_copy(update={"price_changes": [price] * 6})) is None
 
 
 @pytest.mark.parametrize("section", ["products", "cost_changes", "promotions"])
@@ -336,6 +449,9 @@ def ungrounded(question, result, answer, citations):
             margin_answer(MARGIN, MarginResult(refusal="no_data")),
         ),
         (CHANGE_Q, STORY, change_answer(CHANGE, STORY)),
+        (CHANGE_Q, MONTHLY_COSTS, change_answer(CHANGE, MONTHLY_COSTS)),
+        (CHANGE_Q, MANY_PROMOTIONS, change_answer(CHANGE, MANY_PROMOTIONS)),
+        (BAKERY_Q, UNCHANGED, change_answer(BAKERY, UNCHANGED)),
         (PRODUCE_Q, TOMATOES, change_answer(PRODUCE, TOMATOES)),
         (RAISE_Q, WITHIN, raise_answer(RAISE, WITHIN)),
         (OVER_Q, OVER, raise_answer(RAISE, OVER)),

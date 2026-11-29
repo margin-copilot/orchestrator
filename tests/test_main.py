@@ -146,9 +146,15 @@ def test_the_fast_tool_deadline_is_a_setting(azure_env, monkeypatch):
     assert made[0][-1] == {"timeout": 2.5}
 
 
-@pytest.mark.parametrize("value", ["-1", "soon", "nan"])
+@pytest.mark.parametrize("value", ["-1", "soon", "nan", "0", "0.0"])
 def test_a_bad_fast_tool_deadline_is_refused(monkeypatch, value):
     monkeypatch.setenv("ADAPTERS", "fake")
     monkeypatch.setenv("FAST_TOOL_TIMEOUT_SECONDS", value)
     with pytest.raises(ValueError, match="FAST_TOOL_TIMEOUT_SECONDS"):
         create_app()
+
+
+def test_a_zero_stream_grace_is_still_allowed(monkeypatch):
+    monkeypatch.setenv("ADAPTERS", "fake")
+    monkeypatch.setenv("STREAM_SHUTDOWN_GRACE_SECONDS", "0")
+    assert create_app() is not None

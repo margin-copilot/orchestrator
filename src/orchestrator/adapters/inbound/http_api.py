@@ -153,15 +153,15 @@ def create_http_app(
     warming: dict[str, asyncio.Task] = {}
 
     async def warm_up(request: Request) -> JSONResponse:
-        """D-044: answers at once and wakes the agents and the database; returns nothing. One
-        warm-up at a time per process, so repeated calls can't multiply the work."""
+        """D-044: answers at once and wakes the agents, the database and, with the fast lane,
+        proposals-api; returns nothing. One warm-up at a time per process, so repeated calls
+        can't multiply the work."""
         running = warming.get("task")
         if running is None or running.done():
             token = current_request().token
+            woken = [*agents.values(), *([fast_tools] if fast_tools else [])]
             warming["task"] = asyncio.create_task(
-                asyncio.wait(
-                    [asyncio.ensure_future(agent.warm(token)) for agent in agents.values()]
-                )
+                asyncio.wait([asyncio.ensure_future(each.warm(token)) for each in woken])
             )
         return JSONResponse({}, status_code=202)
 

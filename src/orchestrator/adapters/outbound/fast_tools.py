@@ -4,6 +4,8 @@ MAX_REPLY_BYTES that fits the shared contract counts. Each call, token exchange 
 deadline, so a slow tool leaves the LLM path its share of the turn."""
 
 import asyncio
+import logging
+from decimal import Decimal
 
 import httpx
 from margin_copilot_shared.contracts import (
@@ -17,11 +19,15 @@ from margin_copilot_shared.contracts import (
 from margin_copilot_shared.security.context import current_request
 from pydantic import BaseModel, ValidationError
 
-from orchestrator.adapters.outbound.a2a_agent import Exchange
+from orchestrator.adapters.outbound.a2a_agent import WARM_LIMIT, Exchange
 from orchestrator.application.fast_turn import FastToolFailed
 
 MAX_REPLY_BYTES = 64_000
 DEADLINE_SECONDS = 10
+# The warm-up's call: read-only, it creates nothing; the orchestrator is on no other route's
+# allow-list (a 403 at every sign-in would feed the security-signals alert).
+WARM_CHECK = RulesCheck(product="warm-up", region="N", change_pct=Decimal(1))
+log = logging.getLogger(__name__)
 
 
 class HttpFastTools:
@@ -49,6 +55,24 @@ class HttpFastTools:
 
     async def check_rules(self, request: RulesCheck) -> RulesVerdict:
         return await self._call(self._proposals, "rules/check", request, RulesVerdict)
+
+    async def warm(self, user_token: str) -> None:
+        """Starts proposals-api with a check as the user (D-044's warm-up), so a first fast raise
+        question meets a running container. The reply is never read. Best effort: never raises."""
+        name, base, scope = self._proposals
+        try:
+            async with asyncio.timeout(WARM_LIMIT):
+                token = await asyncio.to_thread(self._exchange, user_token, [scope])
+                headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+                async with self._http.stream(
+                    "POST",
+                    f"{base}/rules/check",
+                    content=WARM_CHECK.model_dump_json(),
+                    headers=headers,
+                ):
+                    pass
+        except Exception as error:
+            log.warning("warm failed: %s: %s", name, type(error).__name__)
 
     async def _call[T: BaseModel](
         self, service: tuple[str, str, str], path: str, request: BaseModel, reply: type[T]

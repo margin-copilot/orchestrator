@@ -32,7 +32,7 @@ class WarmingAgent:
             await self.gate.wait()
 
 
-def client_for(issuer, agents):
+def client_for(issuer, agents, **kw):
     app = create_http_app(
         FakeRouter(),
         agents,
@@ -40,6 +40,7 @@ def client_for(issuer, agents):
         FakeCondenser(),
         MemoryConversationStore(),
         issuer.validator(audience=ORCHESTRATOR, allowed_callers=frozenset({CLI})),
+        **kw,
     )
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://orch")
 
@@ -130,3 +131,13 @@ def test_the_warm_up_outlasts_a_cold_start_and_a_database_resume():
     # Measured from cold: the data agent's start about 30 s, then the database's resume about 51 s.
     # A shorter limit logs "warm failed" for a warm-up that works.
     assert WARM_LIMIT >= 120
+
+
+async def test_warm_also_wakes_proposals_api_through_the_fast_tools(issuer):
+    agent, tools = WarmingAgent(), WarmingAgent()
+    headers = bearer(issuer)
+    client = client_for(issuer, {"data-agent": agent}, fast_tools=tools)
+    assert (await client.post("/warm", headers=headers)).status_code == 202
+    await settle()
+    token = headers["Authorization"].removeprefix("Bearer ")
+    assert agent.tokens == tools.tokens == [token]

@@ -192,3 +192,27 @@ async def test_a_slow_token_exchange_is_given_up_after_the_deadline(user):
 
 def test_the_deadline_defaults_to_ten_seconds():
     assert tools(replying(FIGURES))._timeout == 10
+
+
+async def test_warm_starts_proposals_api_with_an_obo_token_and_a_read_only_check():
+    exchange, seen = Exchange(), []
+    await tools(replying(b'{"error": "no product matches"}', status=404, seen=seen), exchange).warm(
+        "user-token"
+    )
+    assert exchange.calls == [("user-token", [PROPOSALS_SCOPE])]
+    (request,) = seen
+    assert (request.method, str(request.url)) == ("POST", "http://proposals-api/rules/check")
+    assert request.headers["Authorization"] == "Bearer obo-1"
+    RulesCheck.model_validate_json(request.content)  # creates nothing: a check, not a draft
+
+
+@pytest.mark.parametrize("failing", ["exchange", "call"])
+async def test_a_failed_warm_is_swallowed_and_logged_by_type(caplog, failing):
+    def unreachable(request):
+        raise httpx.ConnectError("connection refused to a secret host")
+
+    exchange = Exchange(OboFailed("invalid_grant")) if failing == "exchange" else Exchange()
+    await tools(unreachable, exchange).warm("user-token")
+    error = "OboFailed" if failing == "exchange" else "ConnectError"
+    assert f"warm failed: proposals-api: {error}" in caplog.text
+    assert "secret" not in caplog.text and "invalid_grant" not in caplog.text

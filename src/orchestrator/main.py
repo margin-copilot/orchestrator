@@ -60,6 +60,8 @@ def _app() -> Starlette:
     stream_grace = _seconds(env, "STREAM_SHUTDOWN_GRACE_SECONDS", SHUTDOWN_GRACE_SECONDS)
     fast_lane = _fast_lane(env)
     fast_deadline = _seconds(env, "FAST_TOOL_TIMEOUT_SECONDS", DEADLINE_SECONDS)
+    if not fast_deadline:  # asyncio.timeout(0) would turn the fast lane off without a word
+        raise ValueError("FAST_TOOL_TIMEOUT_SECONDS must be more than 0 seconds")
     adapters = env["ADAPTERS"]
     if adapters == "azure":
         tenant_id, client_id, identity = env["TENANT_ID"], env["CLIENT_ID"], env["AZURE_CLIENT_ID"]

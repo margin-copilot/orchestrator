@@ -407,17 +407,28 @@ def test_a_tier_a_raise_names_the_price_index():
     assert worded.citations == ("PP-02 §1", "PP-04 §3.1", "PP-04 §2.2", "PP-04 §2.3")
 
 
-def test_a_clause_the_templates_dont_know_goes_to_the_llm_path():
-    fresh = verdict(
-        product="Tomatoes 1 kg",
-        tier="A",
-        verdict="needs_director",
-        approver="director",
+@pytest.mark.parametrize(
+    ("product", "tier", "outcome", "approver", "clause"),
+    [
+        ("Tomatoes 1 kg", "A", "needs_director", "director", "PP-04 §3.4"),
+        # A Ramadan verdict (PP-07) is never worded with PP-04's limits.
+        ("Flour 1 kg", "A", "not_allowed", None, "PP-07 §2"),
+        ("Dates 500 g", "C", "needs_director", "director", "PP-07 §3"),
+    ],
+)
+def test_a_clause_the_templates_dont_know_goes_to_the_llm_path(
+    product, tier, outcome, approver, clause
+):
+    unknown = verdict(
+        product=product,
+        tier=tier,
+        verdict=outcome,
+        approver=approver,
         manager_limit_pct=None,
         cap_pct=None,
-        clause="PP-04 §3.4",
+        clause=clause,
     )
-    assert raise_answer(RAISE, fresh) is None
+    assert raise_answer(RAISE, unknown) is None
 
 
 def percents_marked(result):

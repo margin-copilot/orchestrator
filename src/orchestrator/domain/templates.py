@@ -112,6 +112,7 @@ def change_answer(asked: ChangeAsked, result: MarginChangeResult) -> Worded | No
         or after is None
         or any(len(rows) > MAX_SECTION_ROWS for rows in (costs, promotions, prices))
         or any(c.previous_cost_mad is None or c.change_pct is None for c in costs)
+        or any(not r.product_name.strip() for r in (*result.products, *costs, *promotions, *prices))
     ):
         return None
     m1, m2 = _month(asked.before), _month(asked.after)
@@ -205,6 +206,8 @@ def raise_answer(asked: RaiseAsked, verdict: RulesVerdict) -> Worded | None:
         return _no_access(asked.region, "prices")
     tier, clause = verdict.tier, verdict.clause
     if tier is None or clause != LIMIT_CLAUSES[tier]:  # fresh produce (PP-04 §3.4) among others
+        return None
+    if not (verdict.product or "").strip():
         return None
     limit, cap = verdict.manager_limit_pct, verdict.cap_pct
     who = f"{verdict.product} is Tier {tier} ({TIER_CLAUSES[tier]})"

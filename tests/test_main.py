@@ -100,7 +100,9 @@ def test_the_fast_lane_needs_the_proposals_api_settings(azure_env, monkeypatch, 
 
 def recording(monkeypatch):
     made = []
-    monkeypatch.setattr("orchestrator.main.HttpFastTools", lambda *args: made.append(args))
+    monkeypatch.setattr(
+        "orchestrator.main.HttpFastTools", lambda *args, **kw: made.append((*args, kw))
+    )
     return made
 
 
@@ -109,7 +111,8 @@ def test_azure_mode_composes_with_the_fast_lane(azure_env, monkeypatch):
         monkeypatch.setenv(name, value)
     made = recording(monkeypatch)
     assert create_app() is not None
-    ((data_url, data_scope, proposals_url, proposals_scope, exchange, http),) = made
+    ((data_url, data_scope, proposals_url, proposals_scope, exchange, http, kw),) = made
+    assert kw == {"timeout": 10}
     assert (data_url, data_scope) == (AZURE["DATA_AGENT_URL"], AZURE["DATA_AGENT_SCOPE"])
     assert (proposals_url, proposals_scope) == (
         FAST["PROPOSALS_API_URL"],
@@ -132,3 +135,20 @@ def test_fake_mode_never_wires_the_fast_lane(monkeypatch):
     monkeypatch.setenv("FAST_LANE", "on")
     made = recording(monkeypatch)
     assert create_app() is not None and made == []
+
+
+def test_the_fast_tool_deadline_is_a_setting(azure_env, monkeypatch):
+    for name, value in FAST.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("FAST_TOOL_TIMEOUT_SECONDS", "2.5")
+    made = recording(monkeypatch)
+    create_app()
+    assert made[0][-1] == {"timeout": 2.5}
+
+
+@pytest.mark.parametrize("value", ["-1", "soon", "nan"])
+def test_a_bad_fast_tool_deadline_is_refused(monkeypatch, value):
+    monkeypatch.setenv("ADAPTERS", "fake")
+    monkeypatch.setenv("FAST_TOOL_TIMEOUT_SECONDS", value)
+    with pytest.raises(ValueError, match="FAST_TOOL_TIMEOUT_SECONDS"):
+        create_app()

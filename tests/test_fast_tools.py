@@ -1,7 +1,9 @@
 """The fast lane's tool calls: a fresh OBO token per call, only a 200 within the size cap that fits
 the shared contract counts as a reply; anything else is FastToolFailed (the LLM path answers)."""
 
+import asyncio
 import json
+import time
 from datetime import date
 from decimal import Decimal
 
@@ -49,15 +51,11 @@ class Exchange:
         return f"obo-{len(self.calls)}"
 
 
-def tools(handler, exchange=None):
+def tools(handler, exchange=None, urls=("http://data-agent/", "http://proposals-api/"), **kw):
     http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    data_url, proposals_url = urls
     return HttpFastTools(
-        "http://data-agent/",
-        DATA_SCOPE,
-        "http://proposals-api/",
-        PROPOSALS_SCOPE,
-        exchange or Exchange(),
-        http,
+        data_url, DATA_SCOPE, proposals_url, PROPOSALS_SCOPE, exchange or Exchange(), http, **kw
     )
 
 
@@ -150,3 +148,47 @@ async def test_a_network_error_is_a_failure(user):
     with pytest.raises(FastToolFailed) as failed:
         await tools(unreachable).check_rules(CHECK)
     assert str(failed.value) == "proposals-api: call failed: ConnectError"
+
+
+@pytest.mark.parametrize(
+    "urls",
+    [
+        ("http://data-agent/", "http://proposals-api/"),
+        ("http://data-agent", "http://proposals-api"),
+    ],
+)
+async def test_the_service_urls_join_with_or_without_a_trailing_slash(user, urls):
+    seen = []
+    await tools(replying(FIGURES, seen=seen), urls=urls).margin(MARGIN)
+    await tools(replying(WITHIN, seen=seen), urls=urls).check_rules(CHECK)
+    assert [str(r.url) for r in seen] == [
+        "http://data-agent/tools/margin",
+        "http://proposals-api/rules/check",
+    ]
+
+
+async def test_a_slow_tool_is_given_up_after_the_deadline(user):
+    async def slow(request):
+        await asyncio.sleep(1)
+        return httpx.Response(200, content=FIGURES.model_dump_json().encode())
+
+    with pytest.raises(FastToolFailed) as failed:
+        await tools(slow, timeout=0.05).margin(MARGIN)
+    assert str(failed.value) == "data-agent: timed out"
+
+
+async def test_a_slow_token_exchange_is_given_up_after_the_deadline(user):
+    class Blocking(Exchange):
+        def __call__(self, user_token, scopes):
+            time.sleep(0.2)  # msal's exchange has no timeout of its own
+            return super().__call__(user_token, scopes)
+
+    started = time.monotonic()
+    with pytest.raises(FastToolFailed) as failed:
+        await tools(replying(WITHIN), Blocking(), timeout=0.05).check_rules(CHECK)
+    assert str(failed.value) == "proposals-api: timed out"
+    assert time.monotonic() - started < 0.15
+
+
+def test_the_deadline_defaults_to_ten_seconds():
+    assert tools(replying(FIGURES))._timeout == 10

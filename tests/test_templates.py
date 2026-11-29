@@ -253,6 +253,14 @@ def test_a_section_longer_than_five_rows_goes_to_the_llm_path(section):
     assert change_answer(CHANGE, STORY.model_copy(update={section: [row] * 6})) is None
 
 
+@pytest.mark.parametrize("section", ["products", "cost_changes", "promotions"])
+def test_a_blank_product_name_goes_to_the_llm_path(section):
+    rows = {"products": STORY.products, "cost_changes": [UHT_COST], "promotions": [YOGURT_PROMO]}
+    blank = [rows[section][0].model_copy(update={"product_name": " "}), *rows[section][1:]]
+    assert change_answer(CHANGE, STORY.model_copy(update={section: blank})) is None
+    assert raise_answer(RAISE, verdict(product="  ")) is None
+
+
 def test_a_raise_within_the_managers_limit_says_yes_with_the_limit():
     worded = raise_answer(RAISE, WITHIN)
     assert worded.answer.startswith("Yes.")
@@ -304,6 +312,15 @@ def percents_marked(result):
     return re.sub(r'"(\w+_pct)":"?(-?[\d.]+)"?', r'"\1":"\2%"', result.model_dump_json())
 
 
+def ungrounded(question, result, answer, citations):
+    """Only the clauses the answer cites may ground it, so another clause's limit can't. An ID
+    quoted inside a cited clause (PP-04 §5 names PP-04 §3) counts as known."""
+    quoted = [CLAUSES[clause] for clause in citations if clause in CLAUSES]
+    sources = [percents_marked(result), question, *quoted]
+    known = " ".join([*citations, *quoted])
+    return ungrounded_numbers(answer, sources) + unknown_citations(answer, [known])
+
+
 @pytest.mark.parametrize(
     ("question", "result", "worded"),
     [
@@ -330,12 +347,21 @@ def percents_marked(result):
 def test_every_number_in_a_fast_answer_comes_from_its_tool_or_a_quoted_clause(
     question, result, worded
 ):
-    sources = [percents_marked(result), question, *CLAUSES.values()]
-    assert ungrounded_numbers(worded.answer, sources) == []
-    # PP-04 §5's quoted text names PP-04 §3, so the quoted clauses count as known IDs too.
-    known = " ".join([*CLAUSES, *TIER_CLAUSES.values(), *CLAUSES.values()])
-    assert unknown_citations(worded.answer, [known]) == []
+    assert ungrounded(question, result, worded.answer, worded.citations) == []
     assert set(worded.citations) <= {*CLAUSES, *TIER_CLAUSES.values()}
+
+
+@pytest.mark.parametrize(
+    ("question", "result", "worded"),
+    [
+        (RAISE_Q, WITHIN, raise_answer(RAISE, WITHIN)),
+        (CHANGE_Q, STORY, change_answer(CHANGE, STORY)),
+    ],
+)
+def test_the_grounding_check_catches_another_tiers_limit(question, result, worded):
+    assert "up to 4%" in worded.answer
+    wrong = worded.answer.replace("up to 4%", "up to 8%")  # Tier C's limit in a Tier B answer
+    assert ungrounded(question, result, wrong, worded.citations) == ["8%"]
 
 
 def test_the_templates_quote_only_clauses_every_user_may_read():

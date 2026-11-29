@@ -20,7 +20,7 @@ from orchestrator.adapters.outbound.a2a_agent import A2AAgent, FakeAgent
 from orchestrator.adapters.outbound.composer import FakeComposer, FoundryComposer
 from orchestrator.adapters.outbound.condenser import FakeCondenser, FoundryCondenser
 from orchestrator.adapters.outbound.fakes import MemoryConversationStore
-from orchestrator.adapters.outbound.fast_tools import HttpFastTools
+from orchestrator.adapters.outbound.fast_tools import DEADLINE_SECONDS, HttpFastTools
 from orchestrator.adapters.outbound.router import FakeRouter, FoundryRouter
 from orchestrator.adapters.outbound.table_conversations import TableConversationStore
 from orchestrator.application.ask import AGENTS
@@ -36,15 +36,15 @@ def create_app() -> ASGIApp:
     return instrument_app(_app())
 
 
-def _stream_grace(env: Mapping[str, str]) -> float:
-    raw = env.get("STREAM_SHUTDOWN_GRACE_SECONDS") or str(SHUTDOWN_GRACE_SECONDS)
+def _seconds(env: Mapping[str, str], name: str, default: float) -> float:
+    raw = env.get(name) or str(default)
     try:
-        grace = float(raw)
+        seconds = float(raw)
     except ValueError:
-        grace = -1
-    if not 0 <= grace < float("inf"):
-        raise ValueError(f"STREAM_SHUTDOWN_GRACE_SECONDS must be a number of seconds, not {raw!r}")
-    return grace
+        seconds = -1
+    if not 0 <= seconds < float("inf"):
+        raise ValueError(f"{name} must be a number of seconds, not {raw!r}")
+    return seconds
 
 
 def _fast_lane(env: Mapping[str, str]) -> bool:
@@ -57,8 +57,9 @@ def _fast_lane(env: Mapping[str, str]) -> bool:
 
 def _app() -> Starlette:
     env = os.environ
-    stream_grace = _stream_grace(env)
+    stream_grace = _seconds(env, "STREAM_SHUTDOWN_GRACE_SECONDS", SHUTDOWN_GRACE_SECONDS)
     fast_lane = _fast_lane(env)
+    fast_deadline = _seconds(env, "FAST_TOOL_TIMEOUT_SECONDS", DEADLINE_SECONDS)
     adapters = env["ADAPTERS"]
     if adapters == "azure":
         tenant_id, client_id, identity = env["TENANT_ID"], env["CLIENT_ID"], env["AZURE_CLIENT_ID"]
@@ -108,6 +109,7 @@ def _app() -> Starlette:
                 env["PROPOSALS_API_SCOPE"],
                 obo.exchange,
                 http,
+                timeout=fast_deadline,
             )
         return create_http_app(
             router,

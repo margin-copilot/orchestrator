@@ -408,23 +408,25 @@ def test_a_tier_a_raise_names_the_price_index():
 
 
 @pytest.mark.parametrize(
-    ("product", "tier", "outcome", "approver", "clause"),
+    ("product", "tier", "outcome", "approver", "clause", "limit"),
     [
-        ("Tomatoes 1 kg", "A", "needs_director", "director", "PP-04 §3.4"),
+        ("Tomatoes 1 kg", "A", "needs_director", "director", "PP-04 §3.4", None),
         # A Ramadan verdict (PP-07) is never worded with PP-04's limits.
-        ("Flour 1 kg", "A", "not_allowed", None, "PP-07 §2"),
-        ("Dates 500 g", "C", "needs_director", "director", "PP-07 §3"),
+        ("Flour 1 kg", "A", "not_allowed", None, "PP-07 §2", None),
+        ("Dates 500 g", "C", "needs_director", "director", "PP-07 §3", None),
+        # With real limits, so only the clause check keeps PP-07 away from PP-04's sentences.
+        ("Dates 500 g", "C", "needs_director", "director", "PP-07 §3", Decimal(8)),
     ],
 )
 def test_a_clause_the_templates_dont_know_goes_to_the_llm_path(
-    product, tier, outcome, approver, clause
+    product, tier, outcome, approver, clause, limit
 ):
     unknown = verdict(
         product=product,
         tier=tier,
         verdict=outcome,
         approver=approver,
-        manager_limit_pct=None,
+        manager_limit_pct=limit,
         cap_pct=None,
         clause=clause,
     )

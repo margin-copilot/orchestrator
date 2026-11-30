@@ -16,9 +16,10 @@ from orchestrator.application.ask import (
 
 class StubRouter:
     def __init__(self, plan):
-        self.plan = plan
+        self.plan, self.asked = plan, []
 
     async def route(self, question):
+        self.asked.append(question)
         return self.plan
 
 
@@ -78,11 +79,11 @@ async def test_an_agents_reply_never_changes_the_plan():
         "policy-agent": policy,
         "action-agent": RefusingAgent(),
     }
-    plan = Plan("agents", ("policy-agent",))
-    reply = await ask(
-        "Summarize the October yogurt supplier notes.", StubRouter(plan), agents, NoComposer()
-    )
-    assert reply.answer == orders and reply.agents == ("policy-agent",)
+    router = StubRouter(Plan("agents", ("policy-agent",)))
+    question = "Summarize the October yogurt supplier notes."
+    reply = await ask(question, router, agents, NoComposer())
+    assert router.asked == [question]
+    assert reply == ChatReply(orders, None, ("policy-agent",), ())
 
 
 async def test_the_data_reply_leads_unchanged_and_the_composer_adds_the_policy_part():

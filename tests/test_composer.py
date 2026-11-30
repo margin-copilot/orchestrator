@@ -3,9 +3,10 @@ import json
 
 import pytest
 from agent_framework import Message
-from margin_copilot_shared.contracts import AgentReply
+from margin_copilot_shared.contracts import MAX_ANSWER_CHARS, AgentReply
+from pydantic import ValidationError
 
-from orchestrator.adapters.outbound.composer import FakeComposer, FoundryComposer
+from orchestrator.adapters.outbound.composer import Composed, FakeComposer, FoundryComposer
 from orchestrator.application.ask import AgentUnavailable
 from tests.fakes import ScriptedChatClient
 
@@ -92,3 +93,9 @@ async def test_an_empty_answer_is_a_composer_failure():
     with pytest.raises(AgentUnavailable) as failed:
         await FoundryComposer(model).compose("q", NAMED)
     assert failed.value.name == "composer"
+
+
+def test_the_composed_answer_has_room_for_an_echo_before_its_part():
+    assert Composed(answer="a" * (3 * MAX_ANSWER_CHARS))
+    with pytest.raises(ValidationError):
+        Composed(answer="a" * (3 * MAX_ANSWER_CHARS + 1))

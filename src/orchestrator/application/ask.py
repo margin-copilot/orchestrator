@@ -8,7 +8,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
-from margin_copilot_shared.contracts import AgentReply, Refusal
+from margin_copilot_shared.contracts import MAX_ANSWER_CHARS, AgentReply, Refusal
 from margin_copilot_shared.telemetry import span
 
 from orchestrator.domain.grounding import ungrounded_numbers, unknown_citations
@@ -168,6 +168,8 @@ async def ask(
         return ChatReply(stitched(named), None, plan.agents, citations)
     lead = dict(named).get("data-agent")
     if lead and not (part := after_echo(part, lead.answer)):
+        return ChatReply(stitched(named), None, plan.agents, citations)
+    if len(part) > MAX_ANSWER_CHARS:  # the composer's schema leaves room for an echo, not more
         return ChatReply(stitched(named), None, plan.agents, citations)
     answer = f"{lead.answer}\n\n{part}" if lead else part
     return ChatReply(answer, None, plan.agents, citations)

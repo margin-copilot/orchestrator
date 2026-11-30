@@ -1,8 +1,11 @@
 import asyncio
+import json
 
 import pytest
-from margin_copilot_shared.contracts import AgentReply
+from agent_framework import Message
+from margin_copilot_shared.contracts import MAX_ANSWER_CHARS, AgentReply
 
+from orchestrator.adapters.outbound.composer import FoundryComposer
 from orchestrator.application.ask import (
     OUT_OF_SCOPE_ANSWER,
     ROUTES,
@@ -12,6 +15,7 @@ from orchestrator.application.ask import (
     ask,
     to_plan,
 )
+from tests.fakes import ScriptedChatClient
 
 
 class StubRouter:
@@ -119,6 +123,34 @@ async def test_a_composer_repeating_the_data_reply_keeps_only_its_own_part():
     plan = Plan("agents", ("data-agent", "policy-agent"))
     reply = await ask(QUESTION, StubRouter(plan), agents, ScriptedComposer(echoed))
     assert reply.answer == f"{DATA.answer}\n\nNot allowed: Ramadan (PP-07 §2)."
+
+
+# Seen in the gate: a long data reply, echoed before the composer's own part, took the model's
+# structured answer to its length limit and cut the part mid-sentence.
+LONG_DATA = AgentReply(answer=DATA.answer + " Flour sales held steady through the month." * 35)
+OWN = "Not allowed in Ramadan. " * 125  # 3,000 characters of the composer's own part
+
+
+def echo_then(own):
+    return f"Question: {QUESTION}\n\nFrom the sales data: {LONG_DATA.answer}\n\n{own}"
+
+
+async def test_an_echo_before_a_long_part_keeps_the_whole_part():
+    model = ScriptedChatClient([Message("assistant", [json.dumps({"answer": echo_then(OWN)})])])
+    assert len(echo_then(OWN)) > MAX_ANSWER_CHARS
+    agents = {"data-agent": StubAgent(LONG_DATA), "policy-agent": StubAgent(POLICY)}
+    plan = Plan("agents", ("data-agent", "policy-agent"))
+    reply = await ask(QUESTION, StubRouter(plan), agents, FoundryComposer(model))
+    assert reply.answer == f"{LONG_DATA.answer}\n\n{OWN.strip()}"
+
+
+async def test_a_part_over_the_cap_after_the_echo_is_stitched():
+    own = "Not allowed in Ramadan. " * 170  # 4,080 characters after the echo
+    agents = {"data-agent": StubAgent(LONG_DATA), "policy-agent": StubAgent(POLICY)}
+    plan = Plan("agents", ("data-agent", "policy-agent"))
+    reply = await ask(QUESTION, StubRouter(plan), agents, ScriptedComposer(echo_then(own)))
+    assert reply.answer.startswith("From the sales data: North flour rose")
+    assert "From the policies: Tier A prices" in reply.answer
 
 
 async def test_a_composer_part_that_is_only_the_data_reply_is_stitched():

@@ -26,7 +26,9 @@ The user sees the data agent's reply exactly as written. Below it, add what the 
 
 
 class Composed(BaseModel):
-    answer: str = Field(min_length=1, max_length=MAX_ANSWER_CHARS)
+    # Room for an echo of the input before the composer's own part: the model's structured output
+    # stops at this length, and a 4,000 cap cut the part mid-sentence. ask() caps what's kept.
+    answer: str = Field(min_length=1, max_length=3 * MAX_ANSWER_CHARS)
 
 
 def _message(
